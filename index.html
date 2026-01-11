@@ -1,0 +1,605 @@
+
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ハンドジャッジマシーン</title>
+  <style>
+    #input_video {
+    display: none;
+    }
+    /* =========================
+       グローバル変数（テーマ色など）
+       ========================= */
+    :root{
+      --bg:#0f1020;        /* 背景色（ダーク） */
+      --card:#1a1c33;      /* カード背景 */
+      --text:#eef1ff;      /* 基本文字色 */
+      --muted:#b7c0ff;     /* 補助文字色 */
+      --accent:#6aa2ff;    /* 主要ボタン色（スタート） */
+      --accent-2:#4bd3a7;  /* セカンダリ色（再チャレンジ） */
+      --danger:#ff5c7a;    /* 危険色（ページ閉じる） */
+      --shadow:0 6px 24px rgba(0,0,0,.25); /* カード影 */
+      --radius:16px;       /* 角丸半径 */
+    }
+
+    /* ベーススタイル（全体の文字・背景） */
+    html,body{
+      background:var(--bg);
+      color:var(--text);
+      margin:0;
+      font-family:system-ui,-apple-system,"Segoe UI","Noto Sans JP",sans-serif;
+    }
+
+    /* ページ幅のコンテナ */
+    .container{
+      max-width:1980px;     /* 最大幅 */
+      margin:0 auto;       /* 中央寄せ */
+      padding:24px;
+    }
+
+    /* ヘッダー（タイトル＋操作ボタン） */
+    header{
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      margin-bottom:16px;
+    }
+    h1{
+      font-size:clamp(1.25rem,2vw+1rem,2rem);
+      letter-spacing:.02em;
+      margin:0
+    }
+    .subtitle{color:var(--muted);font-size:.95rem}
+
+    /* メインレイアウト：モバイル1カラム、横幅が広い時は2カラム */
+    .grid{display:grid;gap:16px;grid-template-columns:1fr;}
+    @media(min-width:760px){
+      .grid{grid-template-columns:320px 1fr;} /* 左ステータス：320px / 右プレイ領域：自動 */
+    }
+
+    /* カードUI（ステータス、プレイ領域の箱） */
+    .card{
+      background:var(--card);
+      border-radius:var(--radius);
+      box-shadow:var(--shadow);
+      padding:16px
+    }
+
+    /* ステータス欄 */
+    .status{display:grid;gap:12px}
+    .stat{
+      background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.02));
+      border-radius:12px;
+      padding:12px
+    }
+    .stat h2{
+      font-size:0.95rem;
+      margin:0 0 6px;
+      color:var(--muted)
+    }
+    .value{
+      font-variant-numeric:tabular-nums; /* 数字の桁をそろえる */
+      letter-spacing:.02em;
+      font-size:1.8rem
+    }
+
+    /* 操作ボタンの並び */
+    .controls{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}
+    .btn{
+      border:none;
+      border-radius:12px;
+      padding:12px 16px;
+      font-size:1rem;
+      cursor:pointer
+    }
+    .btn-primary{background:var(--accent);color:#041021}
+    .btn-secondary{background:var(--accent-2);color:#062019}
+    .btn-danger{background:var(--danger);color:#23060a}
+    .btn[disabled]{opacity:.5;cursor:not-allowed}
+    .btn:focus-visible{outline:2px solid white;outline-offset:2px}
+
+    /* =========================
+       ★ カメラ表示枠（サイズ拡張）
+       ========================= */
+    .play-area{
+      min-height:740px; /* 以前より大きめにして余白確保 */
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      gap:16px;
+      text-align:center
+    }
+
+    /* ビデオ要素（プレビュー） */
+    video{
+      width:500%;          /* コンテナ幅に合わせる */
+      max-width:720px;     /* 上限を広げて大きく表示 */
+      border-radius:12px;
+      background:#000;     /* カメラ未取得時に黒背景 */
+      aspect-ratio:16/9;   /* アスペクト統一（レターボックス対策） */
+      object-fit:cover;    /* センサー比が異なる場合でもトリミングして見栄えを維持 */
+    }
+
+    .hint{color:var(--muted)}
+    details.info{margin-top:8px}
+    details.info summary{cursor:pointer;color:var(--accent-2)}
+
+    /* 入力UI（制限時間のプリセット/自由入力） */
+    .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .field{display:grid;gap:6px}
+    label{font-size:.9rem;color:var(--muted)}
+    input[type="number"], select{
+      background:rgba(255,255,255,.06);
+      color:var(--text);
+      border:1px solid rgba(255,255,255,.15);
+      border-radius:10px;
+      padding:10px;
+      min-width:120px
+    }
+
+    /* 重要なお知らせ用（エラー/警告などを読み上げにも対応） */
+    .sr-alert{margin-top:8px;color:#ffd7d7}
+  </style>
+</head>
+<body>
+  <!-- data-state は UI の状態管理用（idle / playing / ended） -->
+  <div class="container" data-state="idle">
+    <header>
+      <div>
+        <h1>ハンドジャッジマシーン</h1>
+        <div class="subtitle">Hand Judge Game</div>
+      </div>
+
+      <!-- 操作ボタン群 -->
+      <div class="controls" aria-label="ゲーム操作">
+        <button id="startBtn" class="btn btn-primary" aria-label="ゲームを開始">スタート</button>
+        <button id="retryBtn" class="btn btn-secondary" aria-label="再チャレンジ" disabled>リセット</button>
+        <button id="closeBtn" class="btn btn-danger" aria-label="ページを閉じる">ページを閉じる</button>
+      </div>
+    </header>
+
+    <main class="grid">
+      <!-- 左：ステータス -->
+      <section class="card status" aria-label="ステータス">
+        <!-- スコア（読み上げ対応） -->
+        <div class="stat" aria-live="polite" aria-atomic="true">
+          <h2>スコア</h2>
+          <div id="score" class="value">0</div>
+        </div>
+
+        <!-- 残り時間（読み上げ対応） -->
+        <div class="stat" aria-live="polite" aria-atomic="true">
+          <h2>残り時間</h2>
+          <div id="time" class="value">00:30</div>
+        </div>
+
+        <!-- 制限時間の設定（プリセット＋自由入力） -->
+        <div class="stat">
+          <h2>制限時間の設定</h2>
+          <div class="row">
+            <div class="field">
+              <label for="durationSelect">プリセット</label>
+              <select id="durationSelect">
+                <option value="10">10 秒</option>
+                <option value="20">20 秒</option>
+                <option value="30" selected>30 秒</option>
+                <option value="60">60 秒</option>
+                <option value="120">120 秒</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="durationInput">自由入力（秒）</label>
+              <input id="durationInput" type="number" min="5" max="300" step="1" placeholder="例: 45" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 利用案内（折りたたみ） -->
+        <details class="info">
+          <summary>インフォメーション</summary>
+          <p class="hint">
+            カメラへのアクセスを許可すると右側にプレビューが表示されます。<br>
+            制限時間は上のプリセットまたは自由入力で設定できます。
+          </p>
+        </details>
+
+        <!-- エラー/警告表示（スクリーンリーダー対応） -->
+        <div id="alerts" class="sr-alert" aria-live="assertive" aria-atomic="true"></div>
+      </section>
+
+      <!-- 右：プレイ領域（デザインはそのまま、ビデオ枠だけ拡大） -->
+      <section class="card play-area" aria-label="プレイ領域">
+        <div>
+          <!-- 状態表示テキスト -->
+          <p class="hint" id="stateText">準備ができたら「スタート」を押してください。</p>
+
+          <!-- カメラプレビュー（iOS/Safari対策：playsinline, autoplay, muted） -->
+          
+          <video id="input_video" autoplay muted playsinline></video>
+          <canvas id="output_canvas"></canvas>
+
+          <!-- TODO: ハンドトラッキング用の Canvas を重ねたい場合はここに配置 -->
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+  <script>
+    
+    /* =========================
+       要素参照の取得
+       ========================= */
+    const container   = document.querySelector('.container');
+    const scoreEl     = document.getElementById('score');
+    const timeEl      = document.getElementById('time');
+    const stateText   = document.getElementById('stateText');
+    const alertsEl    = document.getElementById('alerts');
+
+    const startBtn    = document.getElementById('startBtn');
+    const retryBtn    = document.getElementById('retryBtn');
+    const closeBtn    = document.getElementById('closeBtn');
+
+    const videoEl     = document.getElementById('camera');
+    const durationSelect = document.getElementById('durationSelect');
+    const durationInput  = document.getElementById('durationInput');
+
+    /* =========================
+       状態管理用の変数
+       ========================= */
+    let timerId   = null;  // setInterval のID
+    let remaining = 30;    // 残り秒数（初期値30秒）
+    let mediaStream = null; // 取得中のメディアストリーム（カメラ）
+
+    /* 時刻表示を mm:ss 形式に整形 */
+    function formatTime(sec){
+      const s  = Math.max(0, sec);
+      const mm = String(Math.floor(s / 60)).padStart(2,'0');
+      const ss = String(s % 60).padStart(2,'0');
+      return `${mm}:${ss}`;
+    }
+
+    /* UI状態の切り替え（idle / playing / ended） */
+    function setState(next){
+      container.dataset.state = next;
+      startBtn.disabled = (next !== 'idle'); // idle のときのみスタート可能
+      retryBtn.disabled = (next === 'idle'); // idle のときはリトライ不可
+    }
+
+    /* スコア・時間のUI更新 */
+    function updateUI(){
+      timeEl.textContent  = formatTime(remaining);
+    }
+
+    /* 重要メッセージの表示（エラー/警告など） */
+    function notify(msg){
+      alertsEl.textContent = msg;
+    }
+
+
+    /* 制限時間の確定（自由入力が優先、未入力ならプリセット） */
+    function resolveDuration(){
+      const inputVal = durationInput.value.trim();
+      let seconds = inputVal ? parseInt(inputVal, 10) : parseInt(durationSelect.value, 10);
+      if(Number.isNaN(seconds)) seconds = 30;   // 異常値ならデフォルト30秒
+      seconds = Math.max(5, Math.min(300, seconds)); // 5〜300秒に制限
+      return seconds;
+    }
+
+    /* ゲーム開始（スコア/時間の初期化＋タイマー開始＋カメラ再確認） */
+    function startGame(){
+      score     = 0;
+      remaining = resolveDuration();
+      updateUI();
+      setState('playing');
+      stateText.textContent = 'プレイ中：指示に従ってハンドポーズを出してください！';
+
+
+      // 1秒ごとに残り時間を更新
+      clearInterval(timerId);
+      timerId = setInterval(()=>{
+        remaining--;
+        updateUI();
+        if(remaining <= 0){
+          endGame();
+        }
+      }, 1000);
+
+      // TODO: ハンド判定ロジックの開始（カメラフレーム処理など）
+    }
+
+    /* ゲーム終了（タイマー停止＋メッセージ更新） */
+    function endGame(){
+      clearInterval(timerId);
+      timerId = null;
+      setState('ended');
+      stateText.textContent = `終了！スコア：${score}。もう一度挑戦しますか？`;
+
+      // TODO: ハンド判定ロジックの停止
+      // 必要なら stopStream(); でカメラを完全停止（バッテリー節約）
+    }
+
+    /* 再チャレンジ（UI状態をidleへ戻し、カメラ再初期化） */
+    function retryGame(){
+      setState('idle');
+      stateText.textContent = '準備ができたら「スタート」を押してください。';
+      updateUI();
+      initCamera(); // 再チャレンジ時にカメラ状態をリフレッシュ
+    }
+
+    /* ボタンイベント */
+    startBtn.addEventListener('click', startGame);
+    retryBtn.addEventListener('click', retryGame);
+    closeBtn.addEventListener('click', ()=> window.close());
+
+    /* キーボードショートカット（アクセシビリティ＆操作性向上） */
+    window.addEventListener('keydown',(e)=>{
+      if(e.key === 'Enter' && container.dataset.state === 'idle'){ startGame(); }
+      if(e.key.toLowerCase() === 'r' && container.dataset.state !== 'idle'){ retryGame(); }
+      if(e.key === 'Escape'){ window.close(); }
+    });
+
+    /* ページ読み込み時にカメラ初期化（初回表示で権限許可を促す） */
+    window.addEventListener('load', initCamera);
+  </script>
+
+  <script type="module">
+import {
+  HandLandmarker,
+  FilesetResolver
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+
+let gameRunning = false;
+let remainingTime = 0;
+let timerId2 = null;
+
+// =====================
+// DOM
+// =====================
+const video = document.getElementById("input_video");
+const canvas = document.getElementById("output_canvas");
+const ctx = canvas.getContext("2d");
+
+// =====================
+// MediaPipe
+// =====================
+let handLandmarker = null;
+let lastVideoTime = -1;
+
+// =====================
+// ゲーム状態
+// =====================
+let score = 0;
+let combo = 0;
+let combo_max = 0;
+let gamemode = 0;
+
+// 落ち物
+let fallingGesture = 1;
+let fallingX = 200;
+let fallingY = -50;
+let fallingSpeed = 4;
+
+// =====================
+// 初期化
+// =====================
+async function init() {
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm"
+  );
+
+  handLandmarker = await HandLandmarker.createFromOptions(vision, {
+    baseOptions: {
+      modelAssetPath:
+        "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate: "GPU"
+    },
+    runningMode: "VIDEO",
+    numHands: 2
+  });
+
+  await startCamera(); 
+}
+
+function getDurationFromHTML() {
+  const input = document.getElementById("durationInput").value;
+  const select = document.getElementById("durationSelect").value;
+
+  let sec = input ? parseInt(input, 10) : parseInt(select, 10);
+  if (isNaN(sec)) sec = 30;
+
+  return Math.max(5, Math.min(300, sec));
+}
+
+
+// =====================
+// カメラ（ここだけ）
+// =====================
+async function startCamera() {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+  video.srcObject = stream;
+  await video.play();
+
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+
+  requestAnimationFrame(detectHands);
+}
+
+// =====================
+// メインループ
+// =====================
+function detectHands() {
+  if (!gameRunning) return;
+
+  if (video.readyState >= 2 && handLandmarker) {
+    if (video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      const now = performance.now();
+      const result = handLandmarker.detectForVideo(video, now);
+      drawResults(result);
+    }
+  }
+  requestAnimationFrame(detectHands);
+}
+
+
+function startGame() {
+
+  if (gameRunning) return;
+
+  score = 0;
+  combo = 0;
+  combo_max = 0;
+  updateScoreUI();
+
+  remainingTime = getDurationFromHTML();
+  gameRunning = true;     
+
+  requestAnimationFrame(detectHands); // ★ここで初めて開始
+
+  timerId2 = setInterval(() => {
+    remainingTime--;
+
+    // HTML側の表示更新
+    document.getElementById("time").textContent =
+      "00:" + String(remainingTime).padStart(2, "0");
+
+    if (remainingTime <= 0) {
+      remainingTime = 0;
+      stopGame();
+    }
+  }, 1000);
+}
+
+function stopGame() {
+  gameRunning = false;
+  clearInterval(timerId2);
+  timerId2 = null;
+
+  document.getElementById("stateText").textContent =
+    `終了！スコア：${score}`;
+}
+
+document.getElementById("startBtn").addEventListener("click", startGame);
+
+function retryGame() {
+  stopGame();
+
+  score = 0;
+  updateScoreUI();
+  combo = 0;
+  combo_max = 0;
+  fallingSpeed = 4;
+  remainingTime = 0;
+  resetFalling();
+
+  updateTimeUI();
+
+  document.getElementById("stateText").textContent =
+    "準備ができたら「スタート」を押してください。";
+}
+
+document.getElementById("retryBtn").addEventListener("click", retryGame);
+
+function updateScoreUI() {
+  document.getElementById("score").textContent = score;
+}
+
+
+// =====================
+// 落ち物処理
+// =====================
+function updateFalling() {
+  fallingY += fallingSpeed;
+
+  if (fallingY > canvas.height + 80) {
+    combo = 0;
+    score = Math.max(0, score - 1);
+    updateScoreUI();
+    resetFalling();
+  }
+
+  ctx.fillStyle = "green";
+  ctx.font = "bold 48px sans-serif";
+
+  const mark =
+    fallingGesture === 1 ? "グー" :
+    fallingGesture === 2 ? "チョキ" : "パー";
+
+  ctx.fillText(mark, fallingX, fallingY);
+}
+
+function resetFalling() {
+  fallingGesture = Math.floor(Math.random() * 3) + 1;
+  fallingX = Math.random() * (canvas.width - 100);
+  fallingY = -60;
+}
+
+function isNear(ax, ay, bx, by) {
+  return Math.abs(ax - bx) < 60 && Math.abs(ay - by) < 60;
+}
+
+// =====================
+// 描画 & 判定
+// =====================
+function drawResults(result) {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+  if (result.landmarks) {
+    for (const hand of result.landmarks) {
+      const cx = hand.reduce((s, p) => s + p.x, 0) / hand.length * canvas.width;
+      const cy = hand.reduce((s, p) => s + p.y, 0) / hand.length * canvas.height;
+
+      const top = [4, 8, 12, 16, 20];
+      const bottom = [2, 5, 9, 13, 17];
+      let fingernum = 0;
+      for (let i = 0; i < 5; i++) {
+        if (hand[top[i]].y < hand[bottom[i]].y) fingernum++;
+      }
+
+      let gesture = "？";
+      let gnum = 0;
+      if (fingernum === 1) { gesture = "グー"; gnum = 1; }
+      if (fingernum === 3) { gesture = "チョキ"; gnum = 2; }
+      if (fingernum === 5) { gesture = "パー"; gnum = 3; }
+
+      ctx.fillStyle = "red";
+      ctx.font = "bold 32px sans-serif";
+      ctx.fillText(gesture, cx - 60, cy - 40);
+      ctx.fillText("Combo: "+combo,cx - 70,cy - 80);
+
+      if (gnum === fallingGesture && isNear(cx, cy, fallingX, fallingY)) {
+        combo++;
+        combo_max = Math.max(combo_max, combo);
+        score++;
+        updateScoreUI();
+        fallingSpeed += score / 13;
+        resetFalling();
+      }
+    }
+  }
+
+  updateFalling();
+
+  ctx.fillStyle = "yellow";
+  ctx.font = "bold 32px sans-serif";
+  ctx.fillText("Score : " + score, 20, 40);
+  ctx.fillText("maxcombo : " + combo_max, 300, 40);
+}
+
+init();
+</script>
+
+</body>
+</html>
+
+
+
+
+
